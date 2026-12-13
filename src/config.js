@@ -1,8 +1,5 @@
-// Connection settings. Neither value is secret.
-// Leave both empty to run in local mode (brands saved on this device only).
-// Fill both in to use Google sign-in and the Google Sheets backend.
-// See docs/phase-3-google-setup.md.
+// These two values are public identifiers, not secrets.
 export const CONFIG = {
-  backendUrl: '', // the Apps Script web app address, ends with /exec
-  googleClientId: '', // the OAuth client ID, ends with .apps.googleusercontent.com
+  backendUrl: 'https://script.google.com/macros/s/AKfycbzSNYaagnJlFkGDtYMOPEPFJ-VgIye0ftQAnf58rtyMblkZahtHNksx7xDaOVDH8vgTGg/exec',
+  googleClientId: '1086007273580-nil79o1ncnhfvvdk7aoa3ptl5gu5r9es.apps.googleusercontent.com',
 };
