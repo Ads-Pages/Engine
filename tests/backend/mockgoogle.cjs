@@ -71,9 +71,10 @@ function makeEnv(opts = {}) {
       getFileById: (id) => { if (!files[id]) throw new Error('File not found'); return files[id]; },
     },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
-    CacheService: { getScriptCache: () => ({ get: (k) => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
+    CacheService: { getScriptCache: () => ({ get: (k) => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: (k) => { delete cache[k]; } }) },
+    HtmlService: { createHtmlOutput: (html) => ({ html, setTitle() { return this; } }) },
     LockService: { getScriptLock: () => ({ tryLock: () => !lockBusy, releaseLock() {} }) },
-    ScriptApp: { getOAuthToken: () => 'drive-oauth-token', getProjectTriggers: () => triggers, newTrigger: (fn) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => triggers.push({ getHandlerFunction: () => fn }) }), everyHours: () => ({ create: () => triggers.push({ getHandlerFunction: () => fn }) }) }) }) },
+    ScriptApp: { getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }), getOAuthToken: () => 'drive-oauth-token', getProjectTriggers: () => triggers, newTrigger: (fn) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => triggers.push({ getHandlerFunction: () => fn }) }), everyHours: () => ({ create: () => triggers.push({ getHandlerFunction: () => fn }) }) }) }) },
     Utilities: {
       DigestAlgorithm: { SHA_256: 'sha256' },
       computeDigest: (a, s) => [...require('crypto').createHash('sha256').update(s).digest()],

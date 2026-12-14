@@ -760,4 +760,80 @@ t('analytics: per-brand filter shows only that brand', () => {
 });
 
 
+
+// ---------- one-tap connect (OAuth) ----------
+const APPSECRET = 'meta-app-secret-xyz', PAGETOK = 'EAAB-PAGE-TOKEN-secret', RT = '1//refresh-secret-abc';
+const fbOauth = (c) => {
+  const u = String(c.url);
+  if (u.includes('/oauth/access_token')) return c.o.payload.grant_type === 'fb_exchange_token' ? { code: 200, body: { access_token: 'LONGUSER' } } : { code: 200, body: { access_token: 'SHORTUSER' } };
+  if (u.includes('/me/accounts')) return { code: 200, body: { data: [{ id: PAGE, name: 'Fudy Page', access_token: PAGETOK }, { id: '987654321', name: 'Second Page', access_token: 'OTHERTOK' }] } };
+  return fbOk(c);
+};
+const oauthEnv = (o = {}) => {
+  const e = ai(); const a = mk(e, {}).data; e.props.META_APP_ID = 'app-1'; e.props.META_APP_SECRET = APPSECRET; e.props.YT_CLIENT_ID = 'yt-client'; e.props.YT_CLIENT_SECRET = CSECRET; e.setFb(fbOauth); return { e, a };
+};
+const startOauth = (e, brandId, platform) => { const r = call(e, 'oauth.start', { brandId, platform }); assert.equal(r.ok, true, JSON.stringify(r)); return { url: r.data.url, state: new URL(r.data.url).searchParams.get('state') }; };
+
+t('oauth: start needs sign-in, a real brand, a supported platform and one-time app settings', () => {
+  const e = ai(); const a = mk(e, {}).data;
+  assert.equal(e.post({ action: 'oauth.start', payload: { brandId: a.id, platform: 'facebook' } }).error.code, 'auth');
+  assert.equal(call(e, 'oauth.start', { brandId: a.id, platform: 'facebook' }).error.code, 'not_configured');
+  assert.match(call(e, 'oauth.start', { brandId: a.id, platform: 'youtube' }).error.message, /YT_CLIENT_ID/);
+  e.props.META_APP_ID = 'app-1'; e.props.META_APP_SECRET = APPSECRET;
+  assert.equal(call(e, 'oauth.start', { brandId: 'nope', platform: 'facebook' }).error.code, 'not_found');
+  assert.equal(call(e, 'oauth.start', { brandId: a.id, platform: 'instagram' }).error.code, 'invalid');
+});
+t('oauth: the sign-in link carries the right app, return address, scopes and a single-use state', () => {
+  const { e, a } = oauthEnv(); const { url, state } = startOauth(e, a.id, 'facebook'); const u = new URL(url);
+  assert.equal(u.hostname, 'www.facebook.com'); assert.equal(u.searchParams.get('client_id'), 'app-1'); assert.equal(u.searchParams.get('redirect_uri'), 'https://script.google.com/macros/s/TEST/exec');
+  assert.equal(u.searchParams.get('scope'), 'pages_show_list,pages_manage_posts,pages_read_engagement'); assert.ok(state.length >= 32); assert.ok(!url.includes(APPSECRET));
+  assert.notEqual(startOauth(e, a.id, 'facebook').state, state);
+  const y = new URL(startOauth(e, a.id, 'youtube').url); assert.equal(y.hostname, 'accounts.google.com'); assert.equal(y.searchParams.get('access_type'), 'offline'); assert.match(y.searchParams.get('scope'), /youtube\.upload/);
+});
+t('oauth: Facebook - the owner picks a Page; the token is saved server-side only and never shown', () => {
+  const { e, a } = oauthEnv(); const { state } = startOauth(e, a.id, 'facebook');
+  const page = e.ctx.doGet({ parameter: { state, code: 'abc' } }); assert.match(page.html, /Return to BrandPilot/); assert.match(page.html, /connect=/);
+  [PAGETOK, 'LONGUSER', 'SHORTUSER', APPSECRET].forEach((x) => assert.ok(!page.html.includes(x)));
+  const r = call(e, 'oauth.result', { state }); assert.equal(r.ok, true); assert.deepEqual(r.data.items.map((x) => x.name), ['Fudy Page', 'Second Page']);
+  assert.ok(!JSON.stringify(r).includes(PAGETOK));
+  const x = call(e, 'oauth.pick', { state, id: PAGE }); assert.equal(x.ok, true, JSON.stringify(x)); assert.equal(x.data.status, 'connected'); assert.equal(x.data.displayName, 'Tools Hub Page');
+  assert.equal(e.props[x.data.tokenName], PAGETOK);
+  const dump = JSON.stringify(e.sheets) + JSON.stringify(x) + JSON.stringify(call(e, 'accounts.list', {}).data); [PAGETOK, 'LONGUSER', APPSECRET].forEach((k) => assert.ok(!dump.includes(k), k));
+  e.fbCalls.forEach((c) => assert.ok(!String(c.url).includes(APPSECRET) && !String(c.url).includes('SHORTUSER') && !String(c.url).includes('code=abc')));
+  assert.equal(call(e, 'oauth.pick', { state, id: PAGE }).error.code, 'not_found', 'single use');
+});
+t('oauth: a Page that was not offered cannot be picked; expired or unknown links do nothing', () => {
+  const { e, a } = oauthEnv(); const { state } = startOauth(e, a.id, 'facebook'); e.ctx.doGet({ parameter: { state, code: 'abc' } });
+  assert.equal(call(e, 'oauth.pick', { state, id: '555555555' }).error.code, 'invalid'); assert.equal(call(e, 'accounts.list', {}).data.length, 0);
+  const before = e.fbCalls.length; assert.match(e.ctx.doGet({ parameter: { state: 'bogus', code: 'x' } }).html, /expired/); assert.equal(e.fbCalls.length, before, 'no network for unknown state');
+  assert.equal(e.ctx.doGet({ parameter: { state, code: 'abc' } }).html.includes('expired'), true, 'state is single use');
+  assert.equal(call(e, 'oauth.result', { state: 'bogus' }).error.code, 'not_found'); assert.equal(e.post({ action: 'oauth.result', payload: { state } }).error.code, 'auth');
+});
+t('oauth: if the owner says no, or Facebook shares no Page, nothing is connected and the reason is shown', () => {
+  let r = oauthEnv(); let st = startOauth(r.e, r.a.id, 'facebook').state; r.e.ctx.doGet({ parameter: { state: st, error: 'access_denied' } });
+  assert.match(call(r.e, 'oauth.result', { state: st }).data.error, /did not allow/);
+  r = oauthEnv(); r.e.setFb((c) => (String(c.url).includes('/me/accounts') ? { code: 200, body: { data: [] } } : fbOauth(c))); st = startOauth(r.e, r.a.id, 'facebook').state; r.e.ctx.doGet({ parameter: { state: st, code: 'c' } });
+  assert.match(call(r.e, 'oauth.result', { state: st }).data.error, /No Facebook Page/); assert.equal(call(r.e, 'accounts.list', {}).data.length, 0);
+});
+t('oauth: reconnecting replaces the brand\'s old Page and token (no duplicates); a Page of another brand is refused', () => {
+  const { e, a } = oauthEnv(); let st = startOauth(e, a.id, 'facebook').state; e.ctx.doGet({ parameter: { state: st, code: 'c' } }); call(e, 'oauth.pick', { state: st, id: PAGE });
+  st = startOauth(e, a.id, 'facebook').state; e.ctx.doGet({ parameter: { state: st, code: 'c' } });
+  e.setFb((c) => (String(c.url).endsWith('987654321?fields=id,name') ? { code: 200, body: { id: '987654321', name: 'Second Page' } } : fbOauth(c)));
+  const x = call(e, 'oauth.pick', { state: st, id: '987654321' }); assert.equal(x.ok, true); assert.equal(call(e, 'accounts.list', {}).data.length, 1); assert.equal(call(e, 'accounts.list', {}).data[0].externalId, '987654321');
+  const b = mk(e, { name: 'Other', url: 'other.com' }).data; st = startOauth(e, b.id, 'facebook').state; e.ctx.doGet({ parameter: { state: st, code: 'c' } });
+  const y = call(e, 'oauth.pick', { state: st, id: '987654321' }); assert.equal(y.ok, false); assert.match(y.error.message, /different brand/);
+});
+t('oauth: YouTube - refresh token is stored server-side; a missing refresh token is explained', () => {
+  const { e, a } = oauthEnv(); const ytOauth = (withRefresh) => (c) => { const u = String(c.url);
+    if (u.includes('oauth2.googleapis.com/token') && c.o.payload.grant_type === 'authorization_code') return { code: 200, body: withRefresh ? { access_token: 'ya29.web', refresh_token: RT } : { access_token: 'ya29.web' } };
+    if (u.includes('/youtube/v3/channels')) return { code: 200, body: { items: [{ id: CHANNEL, snippet: { title: 'Fudy Channel' } }] } };
+    return e.defaultExt(c); };
+  e.setExt(ytOauth(true)); let st = startOauth(e, a.id, 'youtube').state; const page = e.ctx.doGet({ parameter: { state: st, code: 'c' } }); assert.ok(!page.html.includes(RT));
+  assert.deepEqual(call(e, 'oauth.result', { state: st }).data.items, [{ id: CHANNEL, name: 'Fudy Channel' }]); assert.ok(!JSON.stringify(call(e, 'oauth.result', { state: st })).includes(RT));
+  const x = call(e, 'oauth.pick', { state: st, id: CHANNEL }); assert.equal(x.ok, true, JSON.stringify(x)); assert.equal(x.data.status, 'connected'); assert.equal(e.props[x.data.tokenName], RT);
+  e.extCalls.forEach((c) => [RT, CSECRET].forEach((k) => assert.ok(!String(c.url).includes(k))));
+  e.setExt(ytOauth(false)); st = startOauth(e, a.id, 'youtube').state; e.ctx.doGet({ parameter: { state: st, code: 'c' } }); assert.match(call(e, 'oauth.result', { state: st }).data.error, /long-term access/);
+});
+
+
 console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);

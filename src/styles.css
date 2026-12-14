@@ -196,3 +196,9 @@ code { font-size: 12px; background: var(--accent-soft); padding: 2px 5px; border
 .day.has { color: var(--accent); border-color: var(--accent); }
 .day strong { display: block; font-size: 16px; margin-top: 2px; }
 .cal-item a { font-size: 14px; }
+
+/* Phase 9: one-tap connect */
+.modal { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.6); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.modal-box { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 10px; }
+.advanced { margin-top: 10px; }
+.advanced summary { cursor: pointer; color: var(--muted); font-size: 14px; }

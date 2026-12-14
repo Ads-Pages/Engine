@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { cloudEnabled } from '../auth.js';
 import {
-  checkAccount, getAutomation, listAccounts, removeAccount, saveAccount, setAutoDraft, setAutomation,
+  checkAccount, getAutomation, listAccounts, oauthStart, removeAccount, saveAccount, setAutoDraft, setAutomation,
 } from '../data/publishRepo.js';
 
 const BASE = 'https://github.com/Ads-Pages/Engine/blob/main/docs/';
@@ -168,12 +168,22 @@ function AccountRow({ kind, brand, account, loaded, onChanged }) {
         {account && <span className={'chip ' + tone}>{text}</span>}
       </div>
 
-      {!account && loaded && (
+      {(!account || account.status === 'needs_reconnect') && loaded && (
         <>
-          <div className="meta">Enter the ID of {kind.what}. <a href={kind.guide} target="_blank" rel="noreferrer">Step-by-step guide</a></div>
+          <div className="meta">{account ? 'The saved sign-in no longer works.' : `Connect ${kind.what}.`} You sign in on {kind.platform === 'facebook' ? 'Facebook' : 'Google'}'s own page, and BrandPilot never sees your password.</div>
+          <button className="btn" disabled={busy} onClick={() => run(async () => { const r = await oauthStart(brand.id, kind.platform); window.location.href = r.url; })}>
+            {account ? 'Reconnect' : 'Connect'} {kind.platform === 'facebook' ? 'Facebook' : 'YouTube'}
+          </button>
+        </>
+      )}
+
+      {!account && loaded && (
+        <details className="advanced">
+          <summary>Advanced: enter the ID and token by hand</summary>
+          <div className="meta">Enter the ID of {kind.what}. <a href={kind.guide} target="_blank" rel="noreferrer">Manual guide</a></div>
           <label className="field"><span>{kind.idLabel}</span><input value={pageId} onChange={(e) => setPageId(e.target.value.trim())} placeholder={kind.placeholder} /></label>
           <button className="btn small" disabled={busy || !pageId} onClick={() => run(async () => { await saveAccount({ brandId: brand.id, platform: kind.platform, externalId: pageId }); setPageId(''); })}>Add {kind.label}</button>
-        </>
+        </details>
       )}
 
       {account && (

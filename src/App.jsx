@@ -8,6 +8,7 @@ import Approvals from './screens/Approvals.jsx';
 import Calendar from './screens/Calendar.jsx';
 import More from './screens/More.jsx';
 import Icon from './Icon.jsx';
+import ConnectDialog from './components/ConnectDialog.jsx';
 
 const TABS = [
   { id: 'dashboard', label: 'Dashboard', icon: 'home' },
@@ -41,6 +42,13 @@ function Main() {
   const { brands, loaded, error, reload, save, remove } = useBrands();
   // 'all' shows every brand. Otherwise one brand id: screens only show that brand's data.
   const [brandId, setBrandId] = useState(readLastBrand);
+  // Coming back from Facebook/Google with ?connect=<state>: let the owner choose the Page/channel.
+  const [connect, setConnect] = useState(() => (cloudEnabled() ? new URLSearchParams(window.location.search).get('connect') : null));
+  const closeConnect = (connected) => {
+    window.history.replaceState({}, '', window.location.pathname);
+    setConnect(null);
+    if (connected) { setTab('more'); setEpoch((n) => n + 1); }
+  };
 
   // If the selected brand was deleted, fall back to all brands.
   useEffect(() => {
@@ -65,6 +73,7 @@ function Main() {
 
   return (
     <div className="app">
+      {connect && <ConnectDialog state={connect} brands={brands} onClose={closeConnect} />}
       <header className="topbar">
         <div className="brandline">
           <div className="logo">Brand<span>Pilot</span></div>

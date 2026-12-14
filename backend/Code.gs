@@ -20,13 +20,14 @@ const CONFIG = {
   AI_DAILY_LIMIT: 40, // keep this BELOW the daily limit that Google AI Studio shows for your model
   // Publishing settings. Access tokens are NOT here: they go in Script properties (see the setup guide).
   META_API_VERSION: 'v25.0', // Facebook Graph API version; can be overridden by the script property META_API_VERSION
+  APP_URL: 'https://ads-pages.github.io/Engine/', // where the app lives; "Connect" sends you back here
   YOUTUBE_PRIVACY: 'public', // 'public', 'unlisted' or 'private'. Use 'private' for your very first test upload.
   YOUTUBE_CATEGORY: '22', // 22 = People and Blogs
   YOUTUBE_MADE_FOR_KIDS: false, // YouTube requires you to declare this for every video
   EMAIL_NOTIFICATIONS: true, // email ALLOWED_EMAIL when a post is published or needs attention (free, 100 mails/day)
 };
 
-const VERSION = '0.9.1';
+const VERSION = '0.10.0';
 const LIMITS = { name: 60, description: 500, logo: 45000 }; // a Sheets cell holds at most 50,000 characters
 const SCAN_BUDGET_MS = 240000; // stop scanning after 4 minutes; Apps Script stops at 6
 
@@ -89,7 +90,9 @@ function setup() {
 
 /* ---------- web entry points ---------- */
 
-function doGet() {
+function doGet(e) {
+  const q = (e && e.parameter) || {};
+  if (q.state && (q.code || q.error)) return oauthCallback_(q);
   return ContentService.createTextOutput('BrandPilot backend ' + VERSION + ' is running.');
 }
 
@@ -217,6 +220,12 @@ function route_(action, p, email) {
       return withLock_(function () { return retryDraft_(p); });
     case 'approvals.set':
       return withLock_(function () { return setApproval_(p); });
+    case 'oauth.start':
+      return oauthStart_(p);
+    case 'oauth.result':
+      return oauthResult_(p);
+    case 'oauth.pick':
+      return withLock_(function () { return oauthPick_(p); });
     case 'accounts.list':
       return listAccounts_();
     case 'accounts.save':
@@ -1269,6 +1278,136 @@ function analyticsFor_(p) {
     return vals.length ? vals.reduce(function (a, b) { return a + b; }, 0) : null; // null = no platform gave this number
   };
   return { posts: posts, totals: { posts: posts.length, views: sum('views'), likes: sum('likes'), comments: sum('comments'), shares: sum('shares') } };
+}
+
+/* --- one-tap "Connect" (OAuth): sign in on Facebook/Google's own screen, tokens are saved here, never shown --- */
+// One-time setup: META_APP_ID + META_APP_SECRET (Facebook) and YT_CLIENT_ID + YT_CLIENT_SECRET (YouTube)
+// in Script properties. After that every brand is connected by tapping "Connect" in the app.
+// The login (password, OTP, 2-step) happens on the platform's own page. BrandPilot never sees it.
+
+const OAUTH_TTL = 600; // seconds
+
+function redirectUri_() {
+  return ScriptApp.getService().getUrl();
+}
+
+function randomState_() {
+  return Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+}
+
+function oauthStart_(p) {
+  const brand = readAll_('brands').filter(function (b) { return b.id === p.brandId; })[0];
+  if (!brand) throw err_('not_found', 'That brand no longer exists.');
+  const props = PropertiesService.getScriptProperties();
+  const platform = String(p.platform || '');
+  const state = randomState_();
+  let url;
+  if (platform === 'facebook') {
+    const id = props.getProperty('META_APP_ID');
+    if (!id || !props.getProperty('META_APP_SECRET')) throw err_('not_configured', 'Facebook connecting is not set up yet. Add META_APP_ID and META_APP_SECRET in Script properties (see the guide).');
+    url = 'https://www.facebook.com/' + metaVersion_() + '/dialog/oauth?client_id=' + encodeURIComponent(id) + '&redirect_uri=' + encodeURIComponent(redirectUri_()) +
+      '&state=' + state + '&response_type=code&scope=' + encodeURIComponent('pages_show_list,pages_manage_posts,pages_read_engagement');
+  } else if (platform === 'youtube') {
+    const id = props.getProperty('YT_CLIENT_ID');
+    if (!id || !props.getProperty('YT_CLIENT_SECRET')) throw err_('not_configured', 'YouTube connecting is not set up yet. Add YT_CLIENT_ID and YT_CLIENT_SECRET in Script properties (see the guide).');
+    url = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(id) + '&redirect_uri=' + encodeURIComponent(redirectUri_()) +
+      '&state=' + state + '&response_type=code&access_type=offline&prompt=consent&scope=' +
+      encodeURIComponent('https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly');
+  } else {
+    throw err_('invalid', 'Connecting ' + (platform || 'this platform') + ' is not available yet.');
+  }
+  CacheService.getScriptCache().put('oauth_' + state, JSON.stringify({ brandId: brand.id, platform: platform }), OAUTH_TTL);
+  return { url: url };
+}
+
+function oauthPage_(title, text, link) {
+  const esc = function (t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  return HtmlService.createHtmlOutput(
+    '<div style="font-family:sans-serif;max-width:420px;margin:48px auto;padding:0 16px"><h2>' + esc(title) + '</h2><p>' + esc(text) + '</p>' +
+    '<p><a target="_top" style="display:inline-block;background:#6366f1;color:#fff;padding:14px 22px;border-radius:12px;text-decoration:none" href="' + esc(link) + '">Return to BrandPilot</a></p></div>'
+  ).setTitle('BrandPilot');
+}
+
+function formPost_(url, form) {
+  const resp = UrlFetchApp.fetch(url, { method: 'post', payload: form, muteHttpExceptions: true });
+  let body = {};
+  try { body = JSON.parse(resp.getContentText()); } catch (e) { body = {}; }
+  return { status: resp.getResponseCode(), body: body };
+}
+
+function bearerGet_(url, token) {
+  const resp = UrlFetchApp.fetch(url, { method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+  let body = {};
+  try { body = JSON.parse(resp.getContentText()); } catch (e) { body = {}; }
+  return { status: resp.getResponseCode(), body: body };
+}
+
+// The platform sends the browser here after the owner agreed. We turn the one-time code into tokens,
+// keep them only in the script cache, and let the owner choose which Page/channel in the app.
+function oauthCallback_(q) {
+  const cache = CacheService.getScriptCache();
+  const raw = cache.get('oauth_' + q.state);
+  const back = function (state) { return CONFIG.APP_URL + '?connect=' + encodeURIComponent(state); };
+  if (!raw) return oauthPage_('This link has expired', 'Open BrandPilot and tap Connect again.', CONFIG.APP_URL);
+  cache.remove('oauth_' + q.state); // one use only
+  const ctx = JSON.parse(raw);
+  const props = PropertiesService.getScriptProperties();
+  const fail = function (message) {
+    cache.put('oauthres_' + q.state, JSON.stringify({ brandId: ctx.brandId, platform: ctx.platform, error: message }), OAUTH_TTL);
+    return oauthPage_('Not connected', message, back(q.state));
+  };
+  if (q.error || !q.code) return fail('You did not allow access, so nothing was connected.');
+  let items = [];
+  try {
+    if (ctx.platform === 'facebook') {
+      const id = props.getProperty('META_APP_ID'), secret = props.getProperty('META_APP_SECRET');
+      const base = 'https://graph.facebook.com/' + metaVersion_() + '/oauth/access_token';
+      const short = formPost_(base, { client_id: id, client_secret: secret, redirect_uri: redirectUri_(), code: q.code });
+      if (short.status !== 200 || !short.body.access_token) return fail('Facebook did not accept the sign-in. Try again.');
+      const long = formPost_(base, { grant_type: 'fb_exchange_token', client_id: id, client_secret: secret, fb_exchange_token: short.body.access_token });
+      const userToken = long.status === 200 && long.body.access_token ? long.body.access_token : short.body.access_token;
+      const pages = bearerGet_('https://graph.facebook.com/' + metaVersion_() + '/me/accounts?fields=id,name,access_token&limit=100', userToken);
+      if (pages.status !== 200) return fail('Could not read your Facebook Pages.');
+      items = (pages.body.data || []).filter(function (x) { return x.id && x.access_token; }).map(function (x) { return { id: String(x.id), name: cleanText_(x.name, 80), token: x.access_token }; });
+      if (!items.length) return fail('No Facebook Page was shared with BrandPilot. Tap Connect again and select your Page.');
+    } else {
+      const tok = formPost_('https://oauth2.googleapis.com/token', {
+        code: q.code, client_id: props.getProperty('YT_CLIENT_ID'), client_secret: props.getProperty('YT_CLIENT_SECRET'), redirect_uri: redirectUri_(), grant_type: 'authorization_code',
+      });
+      if (tok.status !== 200 || !tok.body.access_token) return fail('Google did not accept the sign-in. Try again.');
+      if (!tok.body.refresh_token) return fail('Google did not give long-term access. Remove BrandPilot at myaccount.google.com/permissions and connect again.');
+      const ch = bearerGet_('https://www.googleapis.com/youtube/v3/channels?part=id,snippet&mine=true', tok.body.access_token);
+      if (ch.status !== 200) return fail('Could not read your YouTube channels.');
+      items = (ch.body.items || []).map(function (c) { return { id: String(c.id), name: cleanText_(c.snippet && c.snippet.title, 80), token: tok.body.refresh_token }; });
+      if (!items.length) return fail('This Google account has no YouTube channel.');
+    }
+  } catch (e) {
+    return fail('Could not finish connecting. Try again.');
+  }
+  cache.put('oauthres_' + q.state, JSON.stringify({ brandId: ctx.brandId, platform: ctx.platform, items: items }), OAUTH_TTL);
+  return oauthPage_('Almost done', 'Return to BrandPilot to choose which one to connect.', back(q.state));
+}
+
+function oauthResult_(p) {
+  const raw = CacheService.getScriptCache().get('oauthres_' + String(p.state || ''));
+  if (!raw) throw err_('not_found', 'This connection link expired. Tap Connect again.');
+  const r = JSON.parse(raw);
+  if (r.error) return { brandId: r.brandId, platform: r.platform, error: r.error, items: [] };
+  return { brandId: r.brandId, platform: r.platform, items: r.items.map(function (x) { return { id: x.id, name: x.name }; }) }; // never the tokens
+}
+
+function oauthPick_(p) {
+  const cache = CacheService.getScriptCache();
+  const raw = cache.get('oauthres_' + String(p.state || ''));
+  if (!raw) throw err_('not_found', 'This connection link expired. Tap Connect again.');
+  const r = JSON.parse(raw);
+  const item = (r.items || []).filter(function (x) { return x.id === String(p.id); })[0];
+  if (!item) throw err_('invalid', 'Choose one of the listed accounts.');
+  const existing = readAll_('accounts').filter(function (a) { return a.brand_id === r.brandId && a.platform === r.platform; })[0];
+  const acc = saveAccount_({ id: existing ? existing.id : undefined, brandId: r.brandId, platform: r.platform, externalId: item.id, displayName: item.name });
+  PropertiesService.getScriptProperties().setProperty(tokenName_({ id: acc.id }), item.token);
+  cache.remove('oauthres_' + p.state);
+  return checkAccount_({ id: acc.id });
 }
 
 /* --- notifications --- */
