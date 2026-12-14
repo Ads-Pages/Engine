@@ -27,7 +27,7 @@ const CONFIG = {
   EMAIL_NOTIFICATIONS: true, // email ALLOWED_EMAIL when a post is published or needs attention (free, 100 mails/day)
 };
 
-const VERSION = '0.10.0';
+const VERSION = '0.10.1';
 const LIMITS = { name: 60, description: 500, logo: 45000 }; // a Sheets cell holds at most 50,000 characters
 const SCAN_BUDGET_MS = 240000; // stop scanning after 4 minutes; Apps Script stops at 6
 
@@ -1363,7 +1363,7 @@ function oauthCallback_(q) {
       const id = props.getProperty('META_APP_ID'), secret = props.getProperty('META_APP_SECRET');
       const base = 'https://graph.facebook.com/' + metaVersion_() + '/oauth/access_token';
       const short = formPost_(base, { client_id: id, client_secret: secret, redirect_uri: redirectUri_(), code: q.code });
-      if (short.status !== 200 || !short.body.access_token) return fail('Facebook did not accept the sign-in. Try again.');
+      if (short.status !== 200 || !short.body.access_token) return fail('Facebook did not accept the sign-in (' + short.status + '): ' + graphReason_(short.body) + '. Check META_APP_ID and META_APP_SECRET.');
       const long = formPost_(base, { grant_type: 'fb_exchange_token', client_id: id, client_secret: secret, fb_exchange_token: short.body.access_token });
       const userToken = long.status === 200 && long.body.access_token ? long.body.access_token : short.body.access_token;
       const pages = bearerGet_('https://graph.facebook.com/' + metaVersion_() + '/me/accounts?fields=id,name,access_token&limit=100', userToken);
@@ -1374,7 +1374,7 @@ function oauthCallback_(q) {
       const tok = formPost_('https://oauth2.googleapis.com/token', {
         code: q.code, client_id: props.getProperty('YT_CLIENT_ID'), client_secret: props.getProperty('YT_CLIENT_SECRET'), redirect_uri: redirectUri_(), grant_type: 'authorization_code',
       });
-      if (tok.status !== 200 || !tok.body.access_token) return fail('Google did not accept the sign-in. Try again.');
+      if (tok.status !== 200 || !tok.body.access_token) return fail('Google did not accept the sign-in (' + tok.status + '): ' + cleanText_(tok.body.error_description || tok.body.error || 'no details', 120) + '.');
       if (!tok.body.refresh_token) return fail('Google did not give long-term access. Remove BrandPilot at myaccount.google.com/permissions and connect again.');
       const ch = bearerGet_('https://www.googleapis.com/youtube/v3/channels?part=id,snippet&mine=true', tok.body.access_token);
       if (ch.status !== 200) return fail('Could not read your YouTube channels.');
@@ -1386,6 +1386,12 @@ function oauthCallback_(q) {
   }
   cache.put('oauthres_' + q.state, JSON.stringify({ brandId: ctx.brandId, platform: ctx.platform, items: items }), OAUTH_TTL);
   return oauthPage_('Almost done', 'Return to BrandPilot to choose which one to connect.', back(q.state));
+}
+
+// Facebook's own explanation of a failed call. Never contains our secret; kept short.
+function graphReason_(body) {
+  const e = (body && body.error) || {};
+  return cleanText_(e.message || e.type || 'no details', 160);
 }
 
 function oauthResult_(p) {
