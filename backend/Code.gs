@@ -16,7 +16,7 @@ const CONFIG = {
   GOOGLE_CLIENT_ID: 'PASTE_YOUR_CLIENT_ID_HERE',
   ALLOWED_EMAIL: 'PASTE_YOUR_EMAIL_HERE',
   // AI settings. The API key is NOT here: add it as the script property GEMINI_API_KEY.
-  AI_MODEL: 'gemini-2.5-flash', // use a model that your Google AI Studio shows as free
+  AI_MODEL: 'gemini-3.5-flash-lite', // can be overridden WITHOUT editing code: add the script property AI_MODEL (use a model your Google AI Studio shows as free)
   AI_DAILY_LIMIT: 40, // keep this BELOW the daily limit that Google AI Studio shows for your model
   // Publishing settings. Access tokens are NOT here: they go in Script properties (see the setup guide).
   META_API_VERSION: 'v25.0', // Facebook Graph API version; can be overridden by the script property META_API_VERSION
@@ -26,7 +26,7 @@ const CONFIG = {
   EMAIL_NOTIFICATIONS: true, // email ALLOWED_EMAIL when a post is published or needs attention (free, 100 mails/day)
 };
 
-const VERSION = '0.9.0';
+const VERSION = '0.9.1';
 const LIMITS = { name: 60, description: 500, logo: 45000 }; // a Sheets cell holds at most 50,000 characters
 const SCAN_BUDGET_MS = 240000; // stop scanning after 4 minutes; Apps Script stops at 6
 
@@ -454,7 +454,7 @@ function quotaState_() {
   const blocked = !!blockedUntil && new Date(blockedUntil).getTime() > Date.now();
   return {
     used: used, limit: limit, remaining: Math.max(0, limit - used), blocked: blocked,
-    available: !blocked && used < limit, resetsAt: nextResetIso_(), model: CONFIG.AI_MODEL,
+    available: !blocked && used < limit, resetsAt: nextResetIso_(), model: aiModel_(),
     keyConfigured: !!PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY'),
   };
 }
@@ -591,9 +591,23 @@ function buildPrompt_(brand, topic, fileName, platforms) {
 }
 
 // Returns { text } on success. Throws err with code 'quota' when Google says the free quota is used up.
+function aiModel_() {
+  return PropertiesService.getScriptProperties().getProperty('AI_MODEL') || CONFIG.AI_MODEL;
+}
+
+// Gemini's own explanation of a failed call (it never contains the API key).
+function geminiReason_(res) {
+  try {
+    const e = (JSON.parse(res.getContentText()) || {}).error || {};
+    return cleanText_(e.message || e.status || 'no details', 160);
+  } catch (x) {
+    return 'no details';
+  }
+}
+
 function callGemini_(prompt) {
   const key = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(CONFIG.AI_MODEL) + ':generateContent';
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(aiModel_()) + ':generateContent';
   let res;
   try {
     res = UrlFetchApp.fetch(url, {
@@ -611,10 +625,10 @@ function callGemini_(prompt) {
     PropertiesService.getScriptProperties().setProperty('AI_BLOCKED_UNTIL', nextResetIso_());
     throw err_('quota', 'The free AI quota is used up for now.');
   }
-  if (code === 400 || code === 401 || code === 403) {
-    throw err_('not_configured', 'The AI service refused the request. Check the GEMINI_API_KEY and AI_MODEL values.');
+  if (code === 400 || code === 401 || code === 403 || code === 404) {
+    throw err_('not_configured', 'The AI service refused the request (HTTP ' + code + (code === 404 ? ', model "' + aiModel_() + '" was not found' : '') + '): ' + geminiReason_(res) + ' Check GEMINI_API_KEY and the AI_MODEL script property.');
   }
-  if (code !== 200) throw err_('ai_unavailable', 'The AI service had a problem. Try again later.');
+  if (code !== 200) throw err_('ai_unavailable', 'The AI service had a problem (HTTP ' + code + '): ' + geminiReason_(res) + ' It will be tried again.');
   bumpQuota_();
   try {
     const body = JSON.parse(res.getContentText());
@@ -652,7 +666,7 @@ function runRequest_(requestId) {
     reply = parseReply_(callGemini_(buildPrompt_(brand, drafts[0].topic, fileName, platforms)));
   } catch (e) {
     if (e.code === 'quota') return drafts.forEach(function (d) { d.error = 'Waiting for free quota. It will run automatically after the reset.'; updateRow_('drafts', d); });
-    if (e.code === 'ai_unavailable') return drafts.forEach(function (d) { d.error = 'The AI service is busy. It will be tried again.'; updateRow_('drafts', d); });
+    if (e.code === 'ai_unavailable') return drafts.forEach(function (d) { d.error = e.userMessage || 'The AI service is busy. It will be tried again.'; updateRow_('drafts', d); });
     return fail(e.userMessage || 'The AI request failed.', 'failed');
   }
 
